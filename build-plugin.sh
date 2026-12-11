@@ -24,3 +24,4 @@ fi
 mkdir -p "$here/dist"
 (cd "$sunbird" && cargo run --quiet --release -p plugin-pack -- plugins/neki-voice --out "$here/dist")
 echo "built $here/dist/neki-voice.wasm for library $NEKI_LIBRARY_SHA256"
+
