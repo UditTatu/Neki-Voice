@@ -26,3 +26,4 @@ echo "Release files:"
 echo "  $here/dist/external.json"
 echo "  $wasm"
 echo "  $dylib"
+
