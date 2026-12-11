@@ -121,7 +121,7 @@ struct NekiVoice;
    grants: [native],
    description: "Restores Discord voice on networks that block it, by leading the voice connection with decoy packets (macOS)",
    warning: "Loads a native library that sends decoy packets before Discord's voice handshake. Using a modified client violates Discord's Terms of Service.",
-   version: "1.0.0",
+   version: "Alpha1",
    author: "Nekimo",
 )]
 impl Plugin for NekiVoice {
