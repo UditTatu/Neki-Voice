@@ -175,3 +175,4 @@ pub unsafe extern "C" fn neki_stats(
    };
    unsafe { reply_with(reply, slot, &text) };
 }
+
