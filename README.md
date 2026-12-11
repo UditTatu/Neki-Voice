@@ -1,5 +1,8 @@
 # Neki-Voice
 
+> On MacOS with Discord Phoenix? check out [Rust-Voice](https://github.com/UditTatu/Neki-Voice/tree/Rust-Voice). PLEASE READ THE README
+> same thing but redone in Rust for Sunbird. Easier to install (no building Vencord from source), Updates in one click and no rebuilding or re-injecting after Discord Updates. MacOS only and still an Alpha.
+
 inspired by Drover, built for macbook to alter UDP packets via a vencord userplugin. (MacOS requires NetworkExtensions Entitlements which are locked behind a paywall)
 
 a Vencord userplugin that restores Discord voice on networks that block it, from inside Discord requiring no OS-level tools or special permissions.
