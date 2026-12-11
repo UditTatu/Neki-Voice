@@ -3,7 +3,6 @@ use std::cell::Cell;
 use sunbird::plugin::{
    host::{
       defer,
-      now,
       running_on,
       sleep,
    },
@@ -26,7 +25,6 @@ const LIBRARY_URL: &str = match option_env!("NEKI_LIBRARY_URL") {
 const LIBRARY_SHA256: &str = env!("NEKI_LIBRARY_SHA256");
 
 const STUCK_AFTER_MS: u64 = 5000;
-const TOAST_GAP_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, sunbird_sdk::Choice)]
 enum DecoyMode {
@@ -70,6 +68,13 @@ struct Options {
       default = false
    )]
    debug_log:   bool,
+   #[setting(
+      key = "stuckWarning",
+      title = "Stuck-voice warning",
+      description = "Show a toast (once per launch) when a voice connection seems to get nothing back. Off by default: on Phoenix it can show while voice works fine.",
+      default = false
+   )]
+   stuck_warning: bool,
 }
 
 thread_local! {
@@ -121,7 +126,7 @@ struct NekiVoice;
    grants: [native],
    description: "Restores Discord voice on networks that block it, by leading the voice connection with decoy packets (macOS)",
    warning: "Loads a native library that sends decoy packets before Discord's voice handshake. Using a modified client violates Discord's Terms of Service.",
-   version: "Alpha1",
+   version: "Alpha2",
    author: "Nekimo",
 )]
 impl Plugin for NekiVoice {
@@ -149,7 +154,7 @@ impl Plugin for NekiVoice {
 
    async fn deferred(_tag: u32, _id: u64) {
       let mut checked = 0;
-      let mut last_toast = 0;
+      let mut warned = false;
       loop {
          sleep(1000).await;
          let Some(library) = LIBRARY.get() else {
@@ -170,9 +175,8 @@ impl Plugin for NekiVoice {
             Level::Warn,
             &format!("session {id} sent {up} packets and got nothing back (decoys: {mode})"),
          );
-         let at = now();
-         if at.saturating_sub(last_toast) >= TOAST_GAP_MS {
-            last_toast = at;
+         if !warned && Options::load().stuck_warning {
+            warned = true;
             toast(
                "Neki-Voice: voice packets are going out but nothing is coming back. The decoys aren't getting through, try another decoy mode.",
             );
