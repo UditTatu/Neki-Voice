@@ -13,3 +13,4 @@ lipo -create \
    target/x86_64-apple-darwin/release/libneki_voice.dylib \
    -output ../dist/libneki_voice-macos.dylib
 shasum -a 256 ../dist/libneki_voice-macos.dylib
+
