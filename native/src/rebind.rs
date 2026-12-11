@@ -165,3 +165,4 @@ pub fn uninstall() {
       unsafe { write_slot(r.slot, r.old) };
    }
 }
+
