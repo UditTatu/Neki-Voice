@@ -56,3 +56,4 @@ jobs:
             --notes "Always holds the newest Rust-Voice files. Sunbird users add https://github.com/${{ github.repository }}/releases/download/rust-voice/external.json as a repository; installed copies update from here."
           gh release upload rust-voice dist/neki-voice.wasm dist/libneki_voice-macos.dylib --clobber
           gh release upload rust-voice dist/external.json --clobber
+
