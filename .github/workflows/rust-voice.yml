@@ -1,0 +1,58 @@
+name: Rust-Voice
+
+on:
+  push:
+    branches: [ Rust-Voice ]
+    tags: [ "rust-v*" ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the plugin version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' plugin/Cargo.toml | head -1)
+          [ "rust-v$version" = "${{ github.ref_name }}" ] || { echo "tag ${{ github.ref_name }} but plugin/Cargo.toml says $version"; exit 1; }
+      - run: brew install binaryen
+      - name: Native library
+        run: |
+          sh native/build.sh
+          echo "NEKI_LIBRARY_SHA256=$(shasum -a 256 dist/libneki_voice-macos.dylib | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Library address for this release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: echo "NEKI_LIBRARY_URL=https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/libneki_voice-macos.dylib" >> "$GITHUB_ENV"
+      - run: sh build-plugin.sh
+      - run: sh make-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neki-voice-macos
+          path: |
+            dist/external.json
+            dist/neki-voice.wasm
+            dist/libneki_voice-macos.dylib
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            dist/external.json dist/neki-voice.wasm dist/libneki_voice-macos.dylib \
+            --target "${{ github.sha }}" --latest=false \
+            --title "Rust-Voice ${{ github.ref_name }} (Sunbird, macOS)" \
+            --notes "Neki-Voice for Sunbird on Discord Phoenix. Sunbird users: add the repository https://github.com/${{ github.repository }}/releases/download/rust-voice/external.json in Settings > Sunbird and install Neki-Voice."
+      - name: Point the rust-voice release at this one
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view rust-voice >/dev/null 2>&1 || gh release create rust-voice \
+            --target "${{ github.sha }}" --latest=false \
+            --title "Rust-Voice for Sunbird: newest build" \
+            --notes "Always holds the newest Rust-Voice files. Sunbird users add https://github.com/${{ github.repository }}/releases/download/rust-voice/external.json as a repository; installed copies update from here."
+          gh release upload rust-voice dist/neki-voice.wasm dist/libneki_voice-macos.dylib --clobber
+          gh release upload rust-voice dist/external.json --clobber

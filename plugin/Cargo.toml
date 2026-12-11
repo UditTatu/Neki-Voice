@@ -1,0 +1,11 @@
+[package]
+name              = "neki-voice"
+version           = "1.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }

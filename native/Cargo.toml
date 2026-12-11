@@ -1,0 +1,23 @@
+[package]
+name    = "neki-voice-native"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name       = "neki_voice"
+crate-type = [ "cdylib" ]
+
+[dependencies]
+aes       = "0.8"
+aes-gcm   = "0.10"
+getrandom = "0.2"
+hmac      = "0.12"
+libc      = "0.2"
+sha2      = "0.10"
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = 3
+strip         = true
