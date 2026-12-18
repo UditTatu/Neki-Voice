@@ -1,3 +1,5 @@
+mod diagnostics;
+
 use std::cell::Cell;
 
 use sunbird::plugin::{
@@ -78,7 +80,15 @@ struct Options {
 }
 
 thread_local! {
+   static DIAGNOSTICS: Cell<diagnostics::Diagnostics> = Cell::default();
    static LIBRARY: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+fn update_diagnostics(change: impl FnOnce(&mut diagnostics::Diagnostics) -> bool) -> bool {
+   let mut state = DIAGNOSTICS.get();
+   let result = change(&mut state);
+   DIAGNOSTICS.set(state);
+   result
 }
 
 fn say(level: Level, text: &str) {
@@ -89,6 +99,9 @@ fn configure(options: &Options) {
    let Some(library) = LIBRARY.get() else {
       return;
    };
+   if update_diagnostics(|d| d.configure(options.debug_log, options.stuck_warning)) {
+      defer(0, 0);
+   }
    let delay = options.decoy_delay.clamp(0.0, 1000.0);
    let host: String = options
       .decoy_host
@@ -140,10 +153,12 @@ impl Plugin for NekiVoice {
          Ok(library) => {
             LIBRARY.set(Some(library));
             configure(&Options::load());
-            defer(0, 0);
             say(Level::Info, "native library up, decoys lead the next voice connection");
          },
-         Err(err) => say(Level::Warn, &format!("native library not loaded, voice connects directly: {err}")),
+         Err(err) => {
+            say(Level::Warn, &format!("native library not loaded, voice connects directly: {err}"));
+            toast("Neki-Voice could not load its native library. Voice will connect directly. Check Sunbird for updates.");
+         },
       }
       Ok(())
    }
@@ -154,9 +169,11 @@ impl Plugin for NekiVoice {
 
    async fn deferred(_tag: u32, _id: u64) {
       let mut checked = 0;
-      let mut warned = false;
       loop {
          sleep(1000).await;
+         if !update_diagnostics(diagnostics::Diagnostics::tick) {
+            return;
+         }
          let Some(library) = LIBRARY.get() else {
             return;
          };
@@ -175,10 +192,9 @@ impl Plugin for NekiVoice {
             Level::Warn,
             &format!("session {id} sent {up} packets and got nothing back (decoys: {mode})"),
          );
-         if !warned && Options::load().stuck_warning {
-            warned = true;
+         if update_diagnostics(diagnostics::Diagnostics::take_warning) {
             toast(
-               "Neki-Voice: voice packets are going out but nothing is coming back. The decoys aren't getting through, try another decoy mode.",
+               "Neki-Voice: voice packets are going out but nothing is coming back. Check whether you can hear the call before changing settings.",
             );
          }
       }

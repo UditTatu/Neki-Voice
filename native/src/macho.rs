@@ -133,24 +133,51 @@ pub struct Found {
    pub binding: usize,
 }
 
+// Only form pointers after checking both the file range and mapped range.
+fn table(seg: &SegmentCommand64, slide: isize, offset: u32, count: u32, width: usize) -> Option<usize> {
+   let start = u64::from(offset).checked_sub(seg.fileoff)?;
+   let bytes = (count as usize).checked_mul(width)?;
+   if start.checked_add(bytes as u64)? > seg.filesize.min(seg.vmsize) {
+      return None;
+   }
+   let address = (seg.vmaddr as usize).checked_add_signed(slide)?.checked_add(start as usize)?;
+   address.checked_add(bytes)?;
+   (address != 0).then_some(address)
+}
+
+/// # Safety
+/// The loader must keep the header, its declared command bytes and all
+/// referenced mapped segments readable until this call returns.
 pub unsafe fn import_slots(header: usize, slide: isize, wanted: &[&str]) -> Vec<Found> {
    let mut found = Vec::new();
+   if header == 0 { return found; }
    let h: MachHeader64 = unsafe { read(header) };
    if h.magic != MH_MAGIC_64 || h.flags & MH_DYLIB_IN_CACHE != 0 {
       return found;
    }
 
-   let first = header + mem::size_of::<MachHeader64>();
+   let Some(first) = header.checked_add(mem::size_of::<MachHeader64>()) else { return found };
+   let Some(end) = first.checked_add(h.sizeofcmds as usize) else { return found };
    let mut linkedit = None;
    let mut symtab = None;
    let mut dysymtab = None;
    let mut segments = Vec::new();
    let mut at = first;
    for _ in 0..h.ncmds {
+      if end - at < mem::size_of::<LoadCommand>() { return found; }
       let lc: LoadCommand = unsafe { read(at) };
+      let len = lc.cmdsize as usize;
+      let min = match lc.cmd {
+         LC_SEGMENT_64 => mem::size_of::<SegmentCommand64>(),
+         LC_SYMTAB => mem::size_of::<SymtabCommand>(),
+         LC_DYSYMTAB => mem::size_of::<DysymtabCommand>(),
+         _ => mem::size_of::<LoadCommand>(),
+      };
+      if len < min || len > end - at { return found; }
       match lc.cmd {
          LC_SEGMENT_64 => {
             let seg: SegmentCommand64 = unsafe { read(at) };
+            if seg.nsects as usize > (len - min) / mem::size_of::<Section64>() { return found; }
             if name16(&seg.segname) == b"__LINKEDIT" {
                linkedit = Some(seg);
             }
@@ -160,10 +187,7 @@ pub unsafe fn import_slots(header: usize, slide: isize, wanted: &[&str]) -> Vec<
          LC_DYSYMTAB => dysymtab = Some(unsafe { read::<DysymtabCommand>(at) }),
          _ => {},
       }
-      if lc.cmdsize == 0 {
-         break;
-      }
-      at += lc.cmdsize as usize;
+      at += len;
    }
    let (Some(linkedit), Some(symtab), Some(dysymtab)) = (linkedit, symtab, dysymtab) else {
       return found;
@@ -172,10 +196,9 @@ pub unsafe fn import_slots(header: usize, slide: isize, wanted: &[&str]) -> Vec<
       return found;
    }
 
-   let base = (slide as usize).wrapping_add(linkedit.vmaddr as usize).wrapping_sub(linkedit.fileoff as usize);
-   let syms = base + symtab.symoff as usize;
-   let strs = base + symtab.stroff as usize;
-   let indirect = base + dysymtab.indirectsymoff as usize;
+   let Some(syms) = table(&linkedit, slide, symtab.symoff, symtab.nsyms, mem::size_of::<Nlist64>()) else { return found };
+   let Some(strs) = table(&linkedit, slide, symtab.stroff, symtab.strsize, 1) else { return found };
+   let Some(indirect) = table(&linkedit, slide, dysymtab.indirectsymoff, dysymtab.nindirectsyms, 4) else { return found };
 
    for seg_at in segments {
       let seg: SegmentCommand64 = unsafe { read(seg_at) };
@@ -191,7 +214,12 @@ pub unsafe fn import_slots(header: usize, slide: isize, wanted: &[&str]) -> Vec<
          if kind != S_LAZY_SYMBOL_POINTERS && kind != S_NON_LAZY_SYMBOL_POINTERS {
             continue;
          }
-         let slots = (slide as usize).wrapping_add(sect.addr as usize);
+         let Some(offset) = sect.addr.checked_sub(seg.vmaddr) else { continue };
+         if offset > seg.vmsize || sect.size > seg.vmsize - offset { continue; }
+         let Some(slots) = (sect.addr as usize).checked_add_signed(slide) else { continue };
+         if slots == 0 || slots % mem::align_of::<usize>() != 0 || slots.checked_add(sect.size as usize).is_none() {
+            continue;
+         }
          for k in 0..(sect.size as usize / mem::size_of::<usize>()) {
             let index = sect.reserved1 as usize + k;
             if index >= dysymtab.nindirectsyms as usize {
@@ -221,3 +249,36 @@ pub unsafe fn import_slots(header: usize, slide: isize, wanted: &[&str]) -> Vec<
    found
 }
 
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn table_must_fit_file_and_memory() {
+      let mut seg: SegmentCommand64 = unsafe { mem::zeroed() };
+      seg.vmaddr = 4096;
+      seg.fileoff = 128;
+      seg.filesize = 32;
+      seg.vmsize = 16;
+      assert_eq!(table(&seg, -8, 136, 2, 4), Some(4096));
+      assert_eq!(table(&seg, 0, 127, 1, 1), None);
+      assert_eq!(table(&seg, 0, 136, 3, 4), None);
+      seg.filesize = 8;
+      assert_eq!(table(&seg, 0, 136, 1, 1), None);
+      assert_eq!(table(&seg, -5000, 128, 1, 1), None);
+      assert_eq!(table(&seg, 0, 128, 2, usize::MAX), None);
+   }
+
+   #[test]
+   fn truncated_commands_are_ignored() {
+      let mut image = [0u32; 10];
+      image[0] = MH_MAGIC_64;
+      image[4] = 1;
+      image[8] = LC_SEGMENT_64;
+      for (size, command) in [(0, 0), (4, 8), (8, 0), (8, 8), (8, u32::MAX)] {
+         image[5] = size;
+         image[9] = command;
+         assert!(unsafe { import_slots(image.as_ptr() as usize, 0, &[]) }.is_empty());
+      }
+   }
+}

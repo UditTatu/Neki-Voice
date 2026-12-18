@@ -1,11 +1,10 @@
 use std::{
+   collections::BTreeMap,
    ffi::c_void,
    sync::{
       Mutex,
-      atomic::{
-         AtomicBool,
-         Ordering,
-      },
+      Once,
+      atomic::Ordering,
    },
 };
 
@@ -23,10 +22,8 @@ use crate::{
 };
 
 unsafe extern "C" {
-   fn _dyld_image_count() -> u32;
-   fn _dyld_get_image_header(index: u32) -> *const c_void;
-   fn _dyld_get_image_vmaddr_slide(index: u32) -> isize;
    fn _dyld_register_func_for_add_image(callback: extern "C" fn(*const c_void, isize));
+   fn _dyld_register_func_for_remove_image(callback: extern "C" fn(*const c_void, isize));
    fn vm_protect(task: u32, address: usize, size: usize, set_maximum: i32, protection: i32) -> i32;
    static mach_task_self_: u32;
 }
@@ -61,15 +58,20 @@ fn detours() -> [usize; 12] {
 }
 
 struct Rebound {
+   image: usize,
+   installed: usize,
    slot: usize,
    old:  usize,
 }
 
 static REBOUND: Mutex<Vec<Rebound>> = Mutex::new(Vec::new());
-static REGISTERED: AtomicBool = AtomicBool::new(false);
+static REGISTERED: Once = Once::new();
+// Lock order is IMAGES then REBOUND. Never call the loader while holding either lock.
+static IMAGES: Mutex<BTreeMap<usize, isize>> = Mutex::new(BTreeMap::new());
 
 unsafe fn write_slot(slot: usize, value: usize) -> bool {
    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+   if !page.is_power_of_two() { return false; }
    let start = slot & !(page - 1);
    let protection = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY;
    if unsafe { vm_protect(mach_task_self_, start, page, 0, protection) } != 0 {
@@ -93,6 +95,8 @@ unsafe fn rebind_image(header: usize, slide: isize, rebound: &mut Vec<Rebound>) 
       }
       if unsafe { write_slot(found.slot, detour) } {
          rebound.push(Rebound {
+            image: header,
+            installed: detour,
             slot: found.slot,
             old,
          });
@@ -103,13 +107,23 @@ unsafe fn rebind_image(header: usize, slide: isize, rebound: &mut Vec<Rebound>) 
 }
 
 extern "C" fn on_add_image(header: *const c_void, slide: isize) {
-   if !ACTIVE.load(Ordering::Relaxed) {
-      return;
+   let mut images = lock(&IMAGES);
+   images.insert(header as usize, slide);
+   let mut entries = lock(&REBOUND);
+   if ACTIVE.load(Ordering::Acquire) {
+      unsafe { rebind_image(header as usize, slide, &mut entries) };
    }
-   let n = unsafe { rebind_image(header as usize, slide, &mut lock(&REBOUND)) };
-   if n > 0 {
-      say(Level::Debug, &format!("rerouted {n} socket imports in a newly loaded image"));
-   }
+}
+
+// The slot addresses cease to be valid when their owning image goes away.
+extern "C" fn on_remove_image(header: *const c_void, _slide: isize) {
+   let mut images = lock(&IMAGES);
+   images.remove(&(header as usize));
+   forget_image(&mut lock(&REBOUND), header as usize);
+}
+
+fn forget_image(entries: &mut Vec<Rebound>, image: usize) {
+   entries.retain(|entry| entry.image != image);
 }
 
 unsafe fn symbol<T: Copy>(name: &str) -> Option<T> {
@@ -136,20 +150,23 @@ pub fn install() -> bool {
       return false;
    };
    let _ = REAL.set(real);
-   ACTIVE.store(true, Ordering::Relaxed);
+   // Registration also reports already loaded images. Do not walk a changing
+   // list by index or reuse pointers after a removal callback.
+   REGISTERED.call_once(|| unsafe {
+      _dyld_register_func_for_remove_image(on_remove_image);
+      _dyld_register_func_for_add_image(on_add_image);
+   });
 
    let (mut total, mut images) = (0, 0);
    {
+      let live = lock(&IMAGES);
       let mut rebound = lock(&REBOUND);
-      for i in 0..unsafe { _dyld_image_count() } {
-         let header = unsafe { _dyld_get_image_header(i) } as usize;
-         let n = unsafe { rebind_image(header, _dyld_get_image_vmaddr_slide(i), &mut rebound) };
+      ACTIVE.store(true, Ordering::Release);
+      for (&header, &slide) in live.iter() {
+         let n = unsafe { rebind_image(header, slide, &mut rebound) };
          total += n;
          images += usize::from(n > 0);
       }
-   }
-   if !REGISTERED.swap(true, Ordering::Relaxed) {
-      unsafe { _dyld_register_func_for_add_image(on_add_image) };
    }
    say(Level::Info, &format!("rerouted {total} socket imports across {images} images"));
    if total == 0 {
@@ -159,10 +176,31 @@ pub fn install() -> bool {
 }
 
 pub fn uninstall() {
-   ACTIVE.store(false, Ordering::Relaxed);
    let mut rebound = lock(&REBOUND);
+   ACTIVE.store(false, Ordering::Release);
    for r in rebound.drain(..).rev() {
-      unsafe { write_slot(r.slot, r.old) };
+      // A different component may have replaced this entry since installation.
+      if unsafe { (r.slot as *const usize).read_volatile() } == r.installed {
+         unsafe { write_slot(r.slot, r.old) };
+      }
    }
 }
 
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn removal_discards_only_the_departing_images_slots() {
+      // Synthetic identifiers only. This test must never touch process memory.
+      let mut entries = vec![
+         Rebound { image: 1, slot: 8, old: 0, installed: 0 },
+         Rebound { image: 2, slot: 16, old: 0, installed: 0 },
+         Rebound { image: 1, slot: 24, old: 0, installed: 0 },
+      ];
+      forget_image(&mut entries, 1);
+      forget_image(&mut entries, 1);
+      assert_eq!(entries.len(), 1);
+      assert_eq!(entries[0].slot, 16);
+   }
+}

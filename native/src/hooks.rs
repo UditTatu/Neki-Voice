@@ -72,47 +72,9 @@ const MAX_SESSIONS: usize = 32;
 const REUSE: Duration = Duration::from_secs(10);
 const FORGET: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
-   Both,
-   Packet,
-   Bytes,
-   Off,
-}
+use crate::config::{Config, Mode, DEFAULT_HOST};
 
-impl Mode {
-   pub fn parse(value: &str) -> Self {
-      match value {
-         "packet" => Self::Packet,
-         "bytes" => Self::Bytes,
-         "off" => Self::Off,
-         _ => Self::Both,
-      }
-   }
-
-   fn name(self) -> &'static str {
-      match self {
-         Self::Both => "both",
-         Self::Packet => "packet",
-         Self::Bytes => "bytes",
-         Self::Off => "off",
-      }
-   }
-}
-
-pub struct Config {
-   pub mode:     Mode,
-   pub host:     String,
-   pub delay_ms: u64,
-}
-
-pub static CONFIG: Mutex<Config> = Mutex::new(Config {
-   mode:     Mode::Both,
-   host:     String::new(),
-   delay_ms: 50,
-});
-
-pub const DEFAULT_HOST: &str = "www.google.com";
+pub static CONFIG: Mutex<Config> = Mutex::new(Config::new());
 
 struct Session {
    fd:      c_int,
@@ -143,7 +105,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn reset() {
    let mut sessions = lock(&SESSIONS);
-   sessions.list.clear();
+   sessions.list = Vec::new();
    TRACKED.store(0, Ordering::Relaxed);
 }
 
@@ -165,7 +127,7 @@ fn is_discovery(packet: &[u8]) -> bool {
 }
 
 fn same_dest(a: &sockaddr_storage, alen: socklen_t, b: &sockaddr_storage, blen: socklen_t) -> bool {
-   if alen == 0 || alen != blen || a.ss_family != b.ss_family {
+   if alen == 0 || alen as usize > mem::size_of::<sockaddr_storage>() || alen != blen || a.ss_family != b.ss_family {
       return false;
    }
    unsafe {
@@ -210,7 +172,8 @@ fn count(fd: c_int, up: bool) {
    let mut first_reply = None;
    {
       let mut sessions = lock(&SESSIONS);
-      if let Some(s) = sessions.list.iter_mut().filter(|s| s.fd == fd).max_by_key(|s| s.id) {
+      // Insertion removes the previous entry for this descriptor.
+      if let Some(s) = sessions.list.iter_mut().find(|s| s.fd == fd) {
          if up {
             s.up += 1;
          } else {
@@ -383,19 +346,31 @@ pub unsafe extern "C" fn neki_sendmsg(fd: c_int, msg: *const msghdr, flags: c_in
    let Some(real) = real() else {
       return unsafe { libc::sendmsg(fd, msg, flags) };
    };
-   if ACTIVE.load(Ordering::Relaxed) && !msg.is_null() {
+   if ACTIVE.load(Ordering::Relaxed) && !msg.is_null() && msg.is_aligned() {
       guarded(|| unsafe {
          let m = &*msg;
-         if m.msg_iov.is_null() {
+         if m.msg_iov.is_null() || !(1..=1024).contains(&m.msg_iovlen)
+            || !m.msg_iov.is_aligned() {
             return;
          }
          let iovs = std::slice::from_raw_parts(m.msg_iov, m.msg_iovlen as usize);
-         if iovs.iter().map(|v| v.iov_len).sum::<usize>() != DISCOVERY_LEN {
+         if iovs.iter().try_fold(0usize, |n, v| n.checked_add(v.iov_len)) != Some(DISCOVERY_LEN) {
             return;
          }
-         let mut flat = Vec::with_capacity(DISCOVERY_LEN);
+         let mut flat = [0u8; DISCOVERY_LEN];
+         let mut offset = 0;
          for v in iovs {
-            flat.extend_from_slice(std::slice::from_raw_parts(v.iov_base.cast::<u8>(), v.iov_len));
+            // C allows empty entries without storage. Rust slices require
+            // a valid non-null pointer even when their length is zero.
+            if v.iov_len == 0 {
+               continue;
+            }
+            if v.iov_base.is_null() {
+               return;
+            }
+            let end = offset + v.iov_len;
+            flat[offset..end].copy_from_slice(std::slice::from_raw_parts(v.iov_base.cast::<u8>(), v.iov_len));
+            offset = end;
          }
          if is_discovery(&flat) {
             let (to, tolen) = if m.msg_name.is_null() {
