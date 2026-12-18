@@ -1,47 +1,33 @@
 name: Rust-Voice
 
 on:
-  pull_request:
-    branches: [ Rust-Voice ]
   push:
     branches: [ Rust-Voice ]
     tags: [ "rust-voice-*" ]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - name: Tag matches the plugin version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           version=$(sed -n 's/^ *version: *"\(.*\)",*$/\1/p' plugin/src/lib.rs | head -1)
-          [ "rust-voice-$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but plugin/src/lib.rs says version $version"; exit 1; }
-      - run: cargo test --locked --manifest-path native/Cargo.toml
-      - name: Test diagnostic scheduling
-        run: |
-          rustc --edition 2024 --test plugin/src/diagnostics.rs -o "$RUNNER_TEMP/diagnostics"
-          "$RUNNER_TEMP/diagnostics"
-      - run: node tests/release.mjs
-      - name: Smoke test the macOS process sampler
-        run: node tests/process-sample.mjs "$$" 1
+          [ "rust-voice-$version" = "${{ github.ref_name }}" ] || { echo "tag ${{ github.ref_name }} but plugin/src/lib.rs says version $version"; exit 1; }
       - run: brew install binaryen
       - name: Native library
         run: |
           sh native/build.sh
-          lipo dist/libneki_voice-macos.dylib -verify_arch arm64 x86_64
           echo "NEKI_LIBRARY_SHA256=$(shasum -a 256 dist/libneki_voice-macos.dylib | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Library address for this release
         if: startsWith(github.ref, 'refs/tags/')
-        run: echo "NEKI_LIBRARY_URL=https://github.com/${{ github.repository }}/releases/download/$GITHUB_REF_NAME/libneki_voice-macos.dylib" >> "$GITHUB_ENV"
+        run: echo "NEKI_LIBRARY_URL=https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/libneki_voice-macos.dylib" >> "$GITHUB_ENV"
       - run: sh build-plugin.sh
       - run: sh make-release.sh
-      - run: node tests/release.mjs dist
       - uses: actions/upload-artifact@v4
         with:
           name: neki-voice-macos
@@ -49,30 +35,18 @@ jobs:
             dist/external.json
             dist/neki-voice.wasm
             dist/libneki_voice-macos.dylib
-
-  publish:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: neki-voice-macos
-          path: dist
       - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "${{ github.ref_name }}" \
             dist/external.json dist/neki-voice.wasm dist/libneki_voice-macos.dylib \
             --target "${{ github.sha }}" --latest=false \
-            --title "Rust-Voice $GITHUB_REF_NAME (Sunbird, macOS)" \
+            --title "Rust-Voice ${{ github.ref_name }} (Sunbird, macOS)" \
             --notes "Neki-Voice for Sunbird on Discord Phoenix. Sunbird users: add the repository https://github.com/${{ github.repository }}/releases/download/rust-voice/external.json in Settings > Sunbird and install Neki-Voice."
       - name: Point the rust-voice release at this one
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

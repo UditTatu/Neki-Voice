@@ -1,5 +1,3 @@
-mod diagnostics;
-
 use std::cell::Cell;
 
 use sunbird::plugin::{
@@ -79,12 +77,51 @@ struct Options {
    stuck_warning: bool,
 }
 
+// A sleeping task owns its slot until it wakes up. Re-enabling diagnostics
+// while it sleeps must not start a second poller.
+#[derive(Clone, Copy, Default)]
+struct Diagnostics {
+   debug: bool,
+   warnings: bool,
+   warned: bool,
+   running: bool,
+}
+
+impl Diagnostics {
+   fn needed(self) -> bool {
+      self.debug || (self.warnings && !self.warned)
+   }
+
+   fn configure(&mut self, debug: bool, warnings: bool) -> bool {
+      self.debug = debug;
+      self.warnings = warnings;
+      if self.running || !self.needed() {
+         return false;
+      }
+      self.running = true;
+      true
+   }
+
+   fn tick(&mut self) -> bool {
+      self.running = self.needed();
+      self.running
+   }
+
+   fn take_warning(&mut self) -> bool {
+      if !self.warnings || self.warned {
+         return false;
+      }
+      self.warned = true;
+      true
+   }
+}
+
 thread_local! {
-   static DIAGNOSTICS: Cell<diagnostics::Diagnostics> = Cell::default();
+   static DIAGNOSTICS: Cell<Diagnostics> = Cell::default();
    static LIBRARY: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
-fn update_diagnostics(change: impl FnOnce(&mut diagnostics::Diagnostics) -> bool) -> bool {
+fn update_diagnostics(change: impl FnOnce(&mut Diagnostics) -> bool) -> bool {
    let mut state = DIAGNOSTICS.get();
    let result = change(&mut state);
    DIAGNOSTICS.set(state);
@@ -171,7 +208,7 @@ impl Plugin for NekiVoice {
       let mut checked = 0;
       loop {
          sleep(1000).await;
-         if !update_diagnostics(diagnostics::Diagnostics::tick) {
+         if !update_diagnostics(Diagnostics::tick) {
             return;
          }
          let Some(library) = LIBRARY.get() else {
@@ -192,7 +229,7 @@ impl Plugin for NekiVoice {
             Level::Warn,
             &format!("session {id} sent {up} packets and got nothing back (decoys: {mode})"),
          );
-         if update_diagnostics(diagnostics::Diagnostics::take_warning) {
+         if update_diagnostics(Diagnostics::take_warning) {
             toast(
                "Neki-Voice: voice packets are going out but nothing is coming back. Check whether you can hear the call before changing settings.",
             );
@@ -200,4 +237,3 @@ impl Plugin for NekiVoice {
       }
    }
 }
-

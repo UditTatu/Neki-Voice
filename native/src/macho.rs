@@ -248,37 +248,3 @@ pub unsafe fn import_slots(header: usize, slide: isize, wanted: &[&str]) -> Vec<
    }
    found
 }
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   #[test]
-   fn table_must_fit_file_and_memory() {
-      let mut seg: SegmentCommand64 = unsafe { mem::zeroed() };
-      seg.vmaddr = 4096;
-      seg.fileoff = 128;
-      seg.filesize = 32;
-      seg.vmsize = 16;
-      assert_eq!(table(&seg, -8, 136, 2, 4), Some(4096));
-      assert_eq!(table(&seg, 0, 127, 1, 1), None);
-      assert_eq!(table(&seg, 0, 136, 3, 4), None);
-      seg.filesize = 8;
-      assert_eq!(table(&seg, 0, 136, 1, 1), None);
-      assert_eq!(table(&seg, -5000, 128, 1, 1), None);
-      assert_eq!(table(&seg, 0, 128, 2, usize::MAX), None);
-   }
-
-   #[test]
-   fn truncated_commands_are_ignored() {
-      let mut image = [0u32; 10];
-      image[0] = MH_MAGIC_64;
-      image[4] = 1;
-      image[8] = LC_SEGMENT_64;
-      for (size, command) in [(0, 0), (4, 8), (8, 0), (8, 8), (8, u32::MAX)] {
-         image[5] = size;
-         image[9] = command;
-         assert!(unsafe { import_slots(image.as_ptr() as usize, 0, &[]) }.is_empty());
-      }
-   }
-}

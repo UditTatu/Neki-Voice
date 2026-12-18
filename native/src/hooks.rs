@@ -72,9 +72,49 @@ const MAX_SESSIONS: usize = 32;
 const REUSE: Duration = Duration::from_secs(10);
 const FORGET: Duration = Duration::from_secs(120);
 
-use crate::config::{Config, Mode, DEFAULT_HOST};
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+   Both,
+   Packet,
+   Bytes,
+   Off,
+}
 
-pub static CONFIG: Mutex<Config> = Mutex::new(Config::new());
+impl Mode {
+   pub fn parse(value: &str) -> Self {
+      match value {
+         "packet" => Self::Packet,
+         "bytes" => Self::Bytes,
+         "off" => Self::Off,
+         _ => Self::Both,
+      }
+   }
+
+   fn name(self) -> &'static str {
+      match self {
+         Self::Both => "both",
+         Self::Packet => "packet",
+         Self::Bytes => "bytes",
+         Self::Off => "off",
+      }
+   }
+}
+
+pub struct Config {
+   pub mode:     Mode,
+   pub host:     String,
+   pub delay_ms: u64,
+}
+
+pub const DEFAULT_CONFIG: Config = Config {
+   mode:     Mode::Both,
+   host:     String::new(),
+   delay_ms: 50,
+};
+
+pub static CONFIG: Mutex<Config> = Mutex::new(DEFAULT_CONFIG);
+
+pub const DEFAULT_HOST: &str = "www.google.com";
 
 struct Session {
    fd:      c_int,
@@ -431,4 +471,3 @@ pub unsafe extern "C" fn neki_recv(fd: c_int, buf: *mut c_void, len: size_t, fla
    }
    r
 }
-

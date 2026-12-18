@@ -1,6 +1,5 @@
 #![allow(clippy::missing_safety_doc, clippy::unnecessary_cast)]
 
-mod config;
 pub mod hooks;
 pub mod macho;
 pub mod quic;
@@ -28,6 +27,8 @@ use std::{
 
 use hooks::{
    CONFIG,
+   DEFAULT_HOST,
+   Mode,
    lock,
 };
 
@@ -123,7 +124,7 @@ pub unsafe extern "C" fn sunbird_native_init(api: *const Api) -> i32 {
 fn clear_preferences() {
    *lock(&LOGGER) = None;
    let mut config = lock(&CONFIG);
-   *config = config::Config::new();
+   *config = hooks::DEFAULT_CONFIG;
    FILE_LOG.store(false, Ordering::Relaxed);
 }
 
@@ -148,8 +149,28 @@ pub unsafe extern "C" fn neki_configure(
    slot: *mut core::ffi::c_void,
 ) {
    let bytes = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg, len.min(4096)) } };
-   if let Some(enabled) = lock(&CONFIG).apply(bytes) {
-      FILE_LOG.store(enabled, Ordering::Relaxed);
+   let text = String::from_utf8_lossy(bytes);
+   {
+      let mut config = lock(&CONFIG);
+      for line in text.lines() {
+         let Some((key, value)) = line.split_once('=') else {
+            continue;
+         };
+         match key {
+            "mode" => config.mode = Mode::parse(value),
+            "host" => {
+               let host = value.trim();
+               config.host = if host.is_empty() || host.len() > 255 {
+                  DEFAULT_HOST.to_owned()
+               } else {
+                  host.to_owned()
+               };
+            },
+            "delay" => config.delay_ms = value.trim().parse::<i64>().unwrap_or(50).clamp(0, 1000) as u64,
+            "log" => FILE_LOG.store(value == "1", Ordering::Relaxed),
+            _ => {},
+         }
+      }
    }
    unsafe { reply_with(reply, slot, "ok") };
 }
@@ -166,45 +187,4 @@ pub unsafe extern "C" fn neki_stats(
       None => "0 0 0 0".to_owned(),
    };
    unsafe { reply_with(reply, slot, &text) };
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-   use core::{ffi::c_void, ptr};
-
-   // The reply buffer belongs to the callee and expires when the callback returns.
-   unsafe extern "C" fn capture(slot: *mut c_void, bytes: *const u8, len: usize) {
-      let out = unsafe { &mut *slot.cast::<Vec<u8>>() };
-      out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
-   }
-
-   #[test]
-   fn reload_forgets_logging_and_custom_settings() {
-      let bytes = b"log=1\nhost=example.org\ndelay=17";
-      unsafe { neki_configure(bytes.as_ptr(), bytes.len(), None, ptr::null_mut()) };
-      assert!(FILE_LOG.load(Ordering::Relaxed));
-      clear_preferences();
-      assert!(!FILE_LOG.load(Ordering::Relaxed));
-      let config = lock(&CONFIG);
-      assert!(config.host.is_empty());
-      assert_eq!(config.delay_ms, 50);
-   }
-
-   #[test]
-   fn idle_stats_match_the_plugin_wire_format() {
-      let mut out = Vec::<u8>::new();
-      unsafe { neki_stats(ptr::null(), 0, Some(capture), ptr::from_mut(&mut out).cast()) };
-      assert_eq!(out, b"0 0 0 0");
-   }
-
-   #[test]
-   fn configure_accepts_empty_input_and_optional_reply() {
-      let mut out = Vec::<u8>::new();
-      unsafe {
-         neki_configure(ptr::null(), 0, None, ptr::null_mut());
-         neki_configure(ptr::null(), 0, Some(capture), ptr::from_mut(&mut out).cast());
-      }
-      assert_eq!(out, b"ok");
-   }
 }

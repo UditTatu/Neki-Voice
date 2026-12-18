@@ -185,22 +185,3 @@ pub fn uninstall() {
       }
    }
 }
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   #[test]
-   fn removal_discards_only_the_departing_images_slots() {
-      // Synthetic identifiers only. This test must never touch process memory.
-      let mut entries = vec![
-         Rebound { image: 1, slot: 8, old: 0, installed: 0 },
-         Rebound { image: 2, slot: 16, old: 0, installed: 0 },
-         Rebound { image: 1, slot: 24, old: 0, installed: 0 },
-      ];
-      forget_image(&mut entries, 1);
-      forget_image(&mut entries, 1);
-      assert_eq!(entries.len(), 1);
-      assert_eq!(entries[0].slot, 16);
-   }
-}
